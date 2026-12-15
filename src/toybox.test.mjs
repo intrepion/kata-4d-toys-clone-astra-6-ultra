@@ -5,6 +5,7 @@ const surface = vi.hoisted(() => ({
   render: vi.fn(),
   resize: vi.fn(),
   dispose: vi.fn(),
+  pixelRatio: vi.fn(),
 }));
 vi.mock("three", async (original) => {
   const actual = await original();
@@ -16,7 +17,7 @@ vi.mock("three", async (original) => {
       }
       domElement = document.createElement("canvas");
       shadowMap = {};
-      setPixelRatio() {}
+      setPixelRatio = surface.pixelRatio;
       setSize = surface.resize;
       render = surface.render;
       dispose = surface.dispose;
@@ -31,6 +32,19 @@ vi.mock("three", async (original) => {
           return surface.hit ? new actual.Vector3(...surface.hit) : null;
         },
       };
+    },
+  };
+});
+
+vi.mock("three/addons/geometries/ConvexGeometry.js", async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    ConvexGeometry: class extends actual.ConvexGeometry {
+      constructor(points) {
+        if (surface.geometryUnavailable) throw new Error("Fixture rejected convex mesh");
+        super(points);
+      }
     },
   };
 });
@@ -61,11 +75,13 @@ function mount({ unavailable = false, audioDenied = false } = {}) {
   vi.spyOn(performance, "now").mockImplementation(() => now.value);
   vi.spyOn(Math, "random").mockReturnValue(0.34);
   surface.unavailable = unavailable;
+  surface.geometryUnavailable = false;
   surface.pick = true;
   surface.hit = [0, 0, 0];
   surface.render.mockClear();
   surface.resize.mockClear();
   surface.dispose.mockClear();
+  surface.pixelRatio.mockClear();
   dom = new JSDOM('<div id="app"></div><section id="fixture"></section>', {
     url: "http://127.0.0.1/",
   });
@@ -196,6 +212,9 @@ function mount({ unavailable = false, audioDenied = false } = {}) {
       const current = [...frames.values()];
       frames.clear();
       for (const callback of current) callback(now.value);
+    },
+    pendingFrame() {
+      return [...frames.values()].at(-1);
     },
     resize() {
       onResize();
@@ -410,4 +429,107 @@ test("sandbox releases, cancels, rotates and disposes while restoring locked sta
   sandbox.dispose();
   expect(surface.dispose).toHaveBeenCalledOnce();
   expect(h.$(".sandbox-canvas")).toBeNull();
+});
+
+test("the frame loop keeps the selected object's fourth coordinate in sync",async()=>{
+  const h=mount();
+  await import("./main");
+  h.click('[data-shape="hypersphere"]');
+  const current=h.state().bodies.find(b=>b.id===h.state().selectedId);
+  expect(current).toBeDefined();
+  h.$("#object-w-value").textContent="stale";
+  h.tick();
+  expect(h.text("#object-w-value")).toBe(Number(h.$("#object-w").value).toFixed(2));
+  expect(h.text("#object-w-value")).not.toBe("stale");
+});
+
+test("vertical dialog backdrops close, but clicks inside do not",async()=>{
+  const h=mount();
+  await import("./main");
+  for(const y of [300,-1,601]){
+    h.click("#help-button");
+    h.$("#help-dialog").dispatchEvent(new h.window.MouseEvent("click",{clientX:400,clientY:y,bubbles:true}));
+    expect(h.$("#help-dialog").open).toBe(y===300);
+    if(y===300)h.$("#help-dialog").close();
+  }
+  const projected=h.window.__toybox.getProjectedBodies();
+  expect(projected.length).toBe(h.state().bodies.length);
+  expect(projected.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y))).toBe(true);
+});
+
+test("a rejected convex mesh hides its toy until the next valid slice", async () => {
+  const h = mount();
+  const { Sandbox } = await import("./sandbox");
+  const { createBody } = await import("./physics");
+  const stats = vi.fn();
+  const sandbox = new Sandbox(h.$("#fixture"), { onSelect: vi.fn(), onStats: stats });
+  const toy = createBody("tesseract", 7, "#fff", [0, 2, 0, 0]);
+  sandbox.setPaused(true);
+  surface.geometryUnavailable = true;
+  sandbox.setBodies([toy]);
+  expect(stats).toHaveBeenLastCalledWith(0, 1);
+  expect(sandbox.getProjectedBodies()[0].visible).toBe(false);
+  surface.geometryUnavailable = false;
+  sandbox.setSlice(0.1);
+  h.tick();
+  expect(sandbox.getProjectedBodies()[0].visible).toBe(true);
+  sandbox.dispose();
+});
+
+test("locked toys are not scattered and stale frames cannot render after disposal", async () => {
+  const h = mount();
+  const { Sandbox } = await import("./sandbox");
+  const { createBody } = await import("./physics");
+  const sandbox = new Sandbox(h.$("#fixture"), { onSelect: vi.fn(), onStats: vi.fn() });
+  const locked = createBody("hypersphere", 1, "#fff", [0, 2, 0, 0]);
+  const moving = createBody("hypersphere", 2, "#fff", [2, 2, 0, 0]);
+  locked.locked = true;
+  sandbox.setBodies([locked, moving]);
+  sandbox.scatter();
+  expect(locked.velocity).toEqual([0, 0, 0, 0]);
+  expect(moving.velocity[1]).toBeGreaterThan(0);
+  const pending = h.pendingFrame();
+  expect(typeof pending).toBe("function");
+  sandbox.dispose();
+  const renders = surface.render.mock.calls.length;
+  pending(150);
+  expect(surface.render.mock.calls.length).toBe(renders);
+});
+
+test("unknown interface icon names keep the cube fallback", async () => {
+  const { icon } = await import("./icons");
+  expect(icon("unsupported-icon-name")).toBe(icon("cube"));
+});
+
+test("renderer uses a one-pixel ratio fallback and a lost capture releases the toy", async () => {
+  const h = mount();
+  Object.defineProperty(h.window, "devicePixelRatio", { configurable: true, value: 0 });
+  const { Sandbox } = await import("./sandbox");
+  const { createBody } = await import("./physics");
+  const sandbox = new Sandbox(h.$("#fixture"), { onSelect: vi.fn(), onStats: vi.fn() });
+  expect(surface.pixelRatio).toHaveBeenLastCalledWith(1);
+  const toy = createBody("tesseract", 8, "#fff", [0, 2, 0, 0]);
+  toy.locked = false;
+  sandbox.setBodies([toy]);
+  h.pointer("pointerdown");
+  expect(toy.locked).toBe(true);
+  h.$(".sandbox-canvas").releasePointerCapture(1);
+  h.pointer("lostpointercapture");
+  expect(toy.locked).toBe(false);
+  expect(toy.velocity).toEqual([0, 0, 0, 0]);
+  sandbox.dispose();
+});
+
+test("a newly queued toy is absent from projected visibility until the next frame", async () => {
+  const h = mount();
+  const { Sandbox } = await import("./sandbox");
+  const { createBody } = await import("./physics");
+  const sandbox = new Sandbox(h.$("#fixture"), { onSelect: vi.fn(), onStats: vi.fn() });
+  sandbox.setPaused(true);
+  const body = createBody("hypersphere", 31, "#fff", [0, 2, 0, 0]);
+  sandbox.bodies.push(body);
+  expect(sandbox.getProjectedBodies()[0]).toMatchObject({ id: 31, visible: false });
+  h.tick();
+  expect(sandbox.getProjectedBodies()[0]).toMatchObject({ id: 31, visible: true });
+  sandbox.dispose();
 });

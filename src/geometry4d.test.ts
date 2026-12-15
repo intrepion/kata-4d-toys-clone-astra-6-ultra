@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sliceShape, type ShapeKind, type Vec3 } from './geometry4d';
+import { polytopeVertices, sliceShape, type ShapeKind, type Vec3 } from './geometry4d';
 
 const origin: [number, number, number] = [0, 0, 0];
 const kinds: ShapeKind[] = ['tesseract', 'hypersphere', 'simplex', 'orthoplex'];
@@ -110,4 +110,12 @@ describe('4D cross sections', () => {
       expect(sliceShape(kind, 1, origin, NaN)).toEqual({ points: [] });
     }
   });
+});
+
+it('does not approximate a hypersphere with polytope vertices',()=>{
+  expect(polytopeVertices('hypersphere',2,[.3,.5,.7])).toEqual([]);
+});
+
+it('returns no renderable hull when the cross-section is below numerical resolution',()=>{
+  expect(sliceShape('tesseract',1e-90,[0,0,0],0).points).toEqual([]);
 });

@@ -108,3 +108,28 @@ describe('four-dimensional toy dynamics', () => {
     }
   });
 });
+
+it('does not displace two grabbed toys and supports either ordering of one grabbed toy', () => {
+  const a = createBody('hypersphere', 1, '#fff', [0, 2, 0, 0]);
+  const b = createBody('hypersphere', 2, '#fff', [.8, 2, 0, 0]);
+  a.size = b.size = .5;
+  a.locked = b.locked = true;
+  stepPhysics([a, b], 1 / 60, true);
+  expect(a.position).toEqual([0, 2, 0, 0]);
+  expect(b.position).toEqual([.8, 2, 0, 0]);
+  a.locked = false;
+  stepPhysics([a, b], 1 / 60, false);
+  expect(a.position[0]).toBeLessThan(0);
+  expect(b.position).toEqual([.8, 2, 0, 0]);
+});
+
+it('separates exactly coincident toys consistently for either array order', () => {
+  for (const reverse of [false, true]) {
+    const a = createBody('hypersphere', 1, '#fff', [0, 2, 0, 0]);
+    const b = createBody('hypersphere', 2, '#fff', [0, 2, 0, 0]);
+    a.size = b.size = .5;
+    stepPhysics(reverse ? [b, a] : [a, b], 1 / 60, false);
+    expect(a.position[0]).toBeLessThan(0);
+    expect(b.position[0]).toBeGreaterThan(0);
+  }
+});
